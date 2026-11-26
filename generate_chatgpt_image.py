@@ -372,8 +372,10 @@ def _attach_reference(page, path: str) -> None:
         try:
             ok = page.evaluate("""() => {
               if (document.querySelector("img[alt*='上传'],img[alt*='Uploaded'],img[alt*='附件']")) return true;
+              // 2026-11 网页改版：预览变成 <img alt="文件名" src="data:image/…">，旁边有「移除“文件名”」按钮。
+              if (document.querySelector("form button[aria-label^='移除'],form button[aria-label^='Remove']")) return true;
               const imgs = Array.from(document.querySelectorAll('img'))
-                .filter(im => { const s = im.currentSrc||im.src||''; return s.startsWith('blob:') || /thumbnail|attach/i.test(s); });
+                .filter(im => { const s = im.currentSrc||im.src||''; return s.startsWith('blob:') || s.startsWith('data:image/') || /thumbnail|attach/i.test(s); });
               return imgs.length > 0;
             }""")
             if ok:

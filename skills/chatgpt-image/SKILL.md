@@ -96,7 +96,11 @@ script directly only as a fallback when the server cannot run, or for
 - `GET /api/boards` lists; `POST /api/boards`
   `{"action":"create","name":"test"}` → dir `<data root>/test` (named boards
   use the name, unnamed use a timestamp; `dir` may point anywhere — an
-  existing directory is "opened"); `{"action":"open","id":"..."}` switches.
+  existing directory is "opened"); `{"action":"open","id":"..."}` switches;
+  `{"action":"delete","id":"..."}` removes a board AND moves its folder to the
+  macOS Trash (409 while that board has queued/running jobs; the last board
+  cannot be deleted; protected dirs such as the data root are only unlisted).
+  Deleting is destructive — confirm with the user first.
 - When the user says "new canvas / switch canvas / open directory X" → call
   the API; subsequent generations follow the new active board automatically.
 

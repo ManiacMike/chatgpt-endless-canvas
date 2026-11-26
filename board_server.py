@@ -160,6 +160,23 @@ def _new_board_dir():
 
 # -- board registry -----------------------------------------------------------
 
+def _move_to_trash(path):
+    """Move a board folder to the user's Trash (macOS ~/.Trash) so a delete is
+    recoverable; on systems without one, remove it outright. Returns the new
+    location, or None when it was removed."""
+    trash = os.path.expanduser("~/.Trash")
+    if os.path.isdir(trash):
+        base = os.path.basename(path.rstrip(os.sep)) or "board"
+        target, n = os.path.join(trash, base), 1
+        while os.path.exists(target):
+            target = os.path.join(trash, f"{base} {time.strftime('%H.%M.%S')}" + (f"-{n}" if n > 1 else ""))
+            n += 1
+        shutil.move(path, target)
+        return target
+    shutil.rmtree(path)
+    return None
+
+
 def _load_registry():
     with STATE_LOCK:
         reg = _read_json(REGISTRY_PATH, None)
@@ -633,8 +650,40 @@ class Handler(BaseHTTPRequestHandler):
             reg["activeId"] = bid
             _save_registry(reg)
             self._send_json({"ok": True, "activeId": bid})
+        elif action == "delete":
+            bid = body.get("id")
+            board = next((x for x in reg["boards"] if x["id"] == bid), None)
+            if not board:
+                return self._send_error(404, "画布不存在")
+            if len(reg["boards"]) <= 1:
+                return self._send_error(400, "至少要保留一块画布")
+            d = os.path.abspath(board["dir"])
+            with JOBS_LOCK:
+                busy = any(j.get("dir") and os.path.abspath(j["dir"]) == d
+                           and j.get("status") in ("queued", "waiting", "running") for j in JOBS)
+            if busy:
+                return self._send_error(409, "这块画布还有生成任务在排队或进行中，请等它们完成后再删")
+            reg["boards"] = [x for x in reg["boards"] if x["id"] != bid]
+            if reg.get("activeId") == bid:
+                reg["activeId"] = reg["boards"][0]["id"]
+            _save_registry(reg)
+            # 文件夹移到废纸篓（可恢复）；别的画布也在用、或是危险路径时只从列表移除。
+            warning, trashed = "", None
+            shared = any(os.path.abspath(x["dir"]) == d for x in reg["boards"])
+            unsafe = d in {os.path.abspath(os.sep), os.path.expanduser("~"), os.path.abspath(DATA_ROOT),
+                           os.path.abspath(HERE)} or os.path.abspath(DATA_ROOT).startswith(d + os.sep) \
+                or os.path.abspath(HERE).startswith(d + os.sep)
+            if shared or unsafe:
+                warning = f"文件夹未删除（{'另一块画布也在用' if shared else '这是受保护的目录'}）：{d}"
+            elif os.path.isdir(d):
+                try:
+                    trashed = _move_to_trash(d)
+                except OSError as exc:
+                    warning = f"画布已移除，但文件夹没能删除：{exc}"
+            self._send_json({"ok": True, "activeId": reg["activeId"], "deleted": bid,
+                             "trashed": trashed, "warning": warning})
         else:
-            self._send_error(400, "unknown action (use create/open)")
+            self._send_error(400, "unknown action (use create/open/delete)")
 
     # -- helpers ---------------------------------------------------------
 

@@ -92,10 +92,20 @@
   #boardPanel { position: fixed; left: 14px; top: 62px; z-index: 20;
     width: 300px; background: var(--card); border: 1px solid var(--border);
     border-radius: 14px; padding: 14px; display: none;
-    box-shadow: 0 8px 30px rgba(20,20,19,.12); }
+    box-shadow: 0 8px 30px rgba(20,20,19,.12);
+    /* 画布多时：面板不超出窗口，列表在面板里自己滚动，「新建」区固定在底部 */
+    max-height: calc(100vh - 76px); box-sizing: border-box; flex-direction: column; }
+  #boardList { flex: 1 1 auto; min-height: 60px; overflow-y: auto; overscroll-behavior: contain;
+    margin: 0 -6px; padding: 0 6px; }
   .bp-title { font-size: 11px; color: var(--faint); text-transform: uppercase;
     letter-spacing: .05em; margin-bottom: 6px; }
-  .bp-item { padding: 7px 10px; border-radius: 8px; cursor: pointer; }
+  .bp-item { position: relative; padding: 7px 34px 7px 10px; border-radius: 8px; cursor: pointer; }
+  .bp-del { position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+    width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none;
+    color: var(--faint); font-size: 15px; line-height: 24px; cursor: pointer; opacity: 0; }
+  .bp-item:hover .bp-del, .bp-del:focus-visible { opacity: 1; }
+  .bp-del:hover { background: #F4DCD6; color: #B3261E; }
+  @media (hover: none) { .bp-del { opacity: .7; } }
   .bp-item:hover { background: var(--hover); }
   .bp-item.active { background: var(--accent-soft); }
   .bp-item.active .bp-name { color: var(--accent-dark); font-weight: 600; }
@@ -189,6 +199,9 @@ const I18N = {
     boards: '画布',
     newBoard: '新建画布',
     nbName: '画布名称',
+    boardDelete: '删除画布',
+    boardDeleteLast: '至少要保留一块画布。',
+    boardDeleteConfirm: (n, d) => `删除画布「${n}」？\n\n画布会从列表移除，文件夹会移到废纸篓（可在废纸篓里恢复）：\n${d}`,
     nbDir: '目录（留空自动创建；填已有目录=打开它）',
     nbCreate: '新建 / 打开',
     fit: '适配全部',
@@ -225,6 +238,9 @@ const I18N = {
     boards: 'Boards',
     newBoard: 'New board',
     nbName: 'Board name',
+    boardDelete: 'Delete board',
+    boardDeleteLast: 'At least one board must remain.',
+    boardDeleteConfirm: (n, d) => `Delete board "${n}"?\n\nIt will be removed from the list and its folder moved to the Trash (recoverable there):\n${d}`,
     nbDir: 'Directory (blank = auto-create; existing dir = open it)',
     nbCreate: 'Create / Open',
     fit: 'Fit all',
@@ -261,6 +277,9 @@ const I18N = {
     boards: 'キャンバス',
     newBoard: '新規キャンバス',
     nbName: 'キャンバス名',
+    boardDelete: 'キャンバスを削除',
+    boardDeleteLast: 'キャンバスは最低 1 つ必要です。',
+    boardDeleteConfirm: (n, d) => `キャンバス「${n}」を削除しますか？\n\n一覧から外し、フォルダはゴミ箱へ移動します（ゴミ箱から復元できます）：\n${d}`,
     nbDir: 'ディレクトリ（空欄=自動作成、既存パス=開く）',
     nbCreate: '作成 / 開く',
     fit: '全体表示',
@@ -396,9 +415,10 @@ function fitAll() {
 const boardPanel = document.getElementById('boardPanel');
 document.getElementById('boardBtn').onclick = async e => {
   e.stopPropagation();
-  if (boardPanel.style.display === 'block') { boardPanel.style.display = 'none'; return; }
+  if (boardPanel.style.display === 'flex') { boardPanel.style.display = 'none'; return; }
   await refreshBoards();
-  boardPanel.style.display = 'block';
+  boardPanel.style.display = 'flex';
+  boardPanel.querySelector('.bp-item.active')?.scrollIntoView({ block: 'nearest' });
 };
 document.addEventListener('click', e => {
   if (!e.target.closest('#boardPanel') && !e.target.closest('#boardBtn')) {
@@ -406,11 +426,13 @@ document.addEventListener('click', e => {
   }
 });
 boardPanel.addEventListener('pointerdown', e => e.stopPropagation());
+// 列表滚轮只滚列表，不缩放底下的画布。
+boardPanel.addEventListener('wheel', e => e.stopPropagation(), { passive: true });
 
 async function refreshBoards() {
   try {
     const r = await (await fetch('/api/boards')).json();
-    const list = document.getElementById('boardList');
+    const list = document.getElementById('boardList'), keep = list.scrollTop;  // 删除后列表停在原处
     list.innerHTML = '';
     for (const b of r.boards) {
       const item = document.createElement('div');
@@ -419,6 +441,23 @@ async function refreshBoards() {
       item.querySelector('.bp-name').textContent = b.name;
       item.querySelector('.bp-dir').textContent = b.dir;
       item.title = b.dir;
+      // 删除画布：同时把它的文件夹移到废纸篓（可在废纸篓里恢复）。
+      const del = document.createElement('button');
+      del.className = 'bp-del'; del.textContent = '✕';
+      del.title = t('boardDelete'); del.setAttribute('aria-label', t('boardDelete') + ' ' + b.name);
+      del.onclick = async e => {
+        e.stopPropagation();
+        if (r.boards.length <= 1) { alert(t('boardDeleteLast')); return; }
+        if (!confirm(t('boardDeleteConfirm', b.name, b.dir))) return;
+        const res = await fetch('/api/boards', { method: 'POST',
+          body: JSON.stringify({ action: 'delete', id: b.id }) });
+        if (!res.ok) { alert(await res.text()); return; }
+        const out = await res.json();
+        if (out.warning) alert(out.warning);
+        await refreshBoards();
+        if (b.id === r.activeId) poll();   // 删的是当前画布：已切到另一块
+      };
+      item.appendChild(del);
       item.onclick = async () => {
         if (b.id !== r.activeId) {
           await fetch('/api/boards', { method: 'POST',
@@ -429,6 +468,7 @@ async function refreshBoards() {
       };
       list.appendChild(item);
     }
+    list.scrollTop = keep;
   } catch (e) { /* board list is cosmetic; poll() reports connectivity */ }
 }
 
